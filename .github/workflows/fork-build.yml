@@ -1,0 +1,52 @@
+# Only in the balax-24 fork: builds the two programs changed by the open pull requests, to try them on my own PC.
+name: fork build
+on:
+  push:
+    branches: [ci/build]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        include:
+          - { crate: wacos-shell, exe: WacOSShell }
+          - { crate: wacos-finder, exe: WacOSFinder }
+          - { crate: wacos-contatos, exe: WacOSContacts }
+          - { crate: wacos-calendario, exe: WacOSCalendar }
+          - { crate: wacos-relogio, exe: WacOSClock }
+          - { crate: wacos-clima, exe: WacOSWeather }
+    env:
+      WACOS_EDICAO_UNICA: '1'
+    steps:
+      - uses: actions/checkout@v4
+      # the same steps as rust-teste\build-rust.ps1 -Unica, for one program
+      - name: Icons and version info
+        shell: pwsh
+        run: |
+          $res = "$env:GITHUB_WORKSPACE\rust-teste\target\res"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\recursos.ps1 -Out $res
+          if ($LASTEXITCODE) { exit 1 }
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          $inc = "${env:ProgramFiles(x86)}\Windows Kits\10\Include\$($rc.Directory.Parent.Name)"
+          Push-Location $res
+          & $rc.FullName /nologo "/i$inc\um" "/i$inc\shared" "/fo${{ matrix.exe }}.res" "${{ matrix.exe }}.rc"
+          if ($LASTEXITCODE) { exit 1 }
+          "WACOS_RES=$res" >> $env:GITHUB_ENV
+      - name: Build
+        shell: pwsh
+        working-directory: rust-teste
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=C:\Users\user", '-C', 'target-feature=+crt-static') -join [char]0x1F
+          cargo build --release -p ${{ matrix.crate }}
+          if ($LASTEXITCODE) { exit 1 }
+          Get-FileHash "target\release\${{ matrix.exe }}.exe" -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.exe }}
+          path: |
+            rust-teste/target/release/${{ matrix.exe }}.exe
+            rust-teste/target/release/${{ matrix.exe }}.pdb
+          retention-days: 1
+          if-no-files-found: error
