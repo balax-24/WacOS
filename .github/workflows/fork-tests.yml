@@ -1,0 +1,37 @@
+# Only in the balax-24 fork: tests the branches before a pull request is opened.
+name: fork tests
+on:
+  push:
+    branches: [ci/checks]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [wacos-comum, wacos-shell, finder, wacos-contatos, wacos-calendario, wacos-relogio, wacos-clima, build]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust-teste
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        if: matrix.crate != 'build'
+        run: |
+          $n = '${{ matrix.crate }}'
+          if ($n -eq 'finder') { $n = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.manifest_path -like '*apps\finder\Cargo.toml' })[0].name }
+          cargo test -p $n
+          exit $LASTEXITCODE
+      - name: Build like upstream
+        if: matrix.crate == 'build'
+        env:
+          WACOS_EDICAO_UNICA: '1'
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo check --release --workspace
+          if ($LASTEXITCODE) { exit 1 }
+          cargo check --profile dll --target i686-pc-windows-msvc -p wacos-janelas -p wacos-dialogo
+          exit $LASTEXITCODE
