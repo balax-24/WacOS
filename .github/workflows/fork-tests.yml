@@ -1,0 +1,35 @@
+﻿# Only in the balax-24 fork: tests the branches before a pull request is opened.
+name: fork tests
+on:
+  push:
+    branches: [ci/checks]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [wacos-shell, build]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust-teste
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        if: matrix.crate != 'build'
+        run: |
+          cargo test -p ${{ matrix.crate }}
+          exit $LASTEXITCODE
+      - name: Build like upstream
+        if: matrix.crate == 'build'
+        env:
+          WACOS_EDICAO_UNICA: '1'
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo check --release --workspace
+          if ($LASTEXITCODE) { exit 1 }
+          cargo check --profile dll --target i686-pc-windows-msvc -p wacos-janelas -p wacos-dialogo
+          exit $LASTEXITCODE
