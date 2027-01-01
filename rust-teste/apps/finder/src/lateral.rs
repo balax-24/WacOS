@@ -393,6 +393,18 @@ pub fn finder_settings() {
     items.push(Item::new(tr_pick("Mostrar o Estado do Git", "Show Git Status Badges"), 55).checked(s().git_badges));
     items.push(Item::new(tr_pick("Fila de Arquivos em Segundo Plano", "Async File Queue"), 56).checked(s().async_file_ops));
     items.push(Item::new(tr_pick("Explorar Arquivos ZIP", "Browse ZIP Archives"), 57).checked(s().browse_zip));
+    items.push(Item::sep());
+    let cur_def = s().default_folder.trim().to_ascii_lowercase();
+    items.push(Item::new(tr_pick("Novas janelas abrem:", "New Finder windows show:"), 0).disabled(true));
+    items.push(Item::new(tr_pick("Início", "Home"), 70).checked(cur_def.is_empty() || cur_def == "home"));
+    items.push(Item::new(tr_pick("Mesa", "Desktop"), 71).checked(cur_def == "desktop"));
+    items.push(Item::new(tr("Downloads"), 72).checked(cur_def == "downloads"));
+    items.push(Item::new(tr_pick("Documentos", "Documents"), 73).checked(cur_def == "documents"));
+    items.push(Item::new(tr_pick("Este Computador", "This PC"), 74).checked(cur_def == "pc"));
+    if !s().folder.is_empty() && s().tag_view < 0 {
+        let is_custom = !matches!(cur_def.as_str(), "" | "home" | "desktop" | "downloads" | "documents" | "pc") && cur_def == s().folder.trim().to_ascii_lowercase();
+        items.push(Item::new(tr_pick("Usar Pasta Atual", "Use Current Folder"), 75).checked(is_custom));
+    }
     let mut wr = RECT::default();
     unsafe {
         let _ = GetWindowRect(s().hwnd, &mut wr);
@@ -455,6 +467,16 @@ pub fn finder_settings() {
         crate::opcoes::save_options();
     } else if id == 57 {
         s().browse_zip = !s().browse_zip;
+        crate::opcoes::save_options();
+    } else if (70..=75).contains(&id) {
+        s().default_folder = match id {
+            70 => String::new(),
+            71 => "desktop".into(),
+            72 => "downloads".into(),
+            73 => "documents".into(),
+            74 => "pc".into(),
+            _ => s().folder.clone(),
+        };
         crate::opcoes::save_options();
     }
     crate::invalidate();

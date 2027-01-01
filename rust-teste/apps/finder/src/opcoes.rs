@@ -169,6 +169,9 @@ pub fn save_options() {
     }
     l.push(format!("ocultos={}", b(s.show_hidden)));
     l.push(format!("enterAbre={}", b(s.enter_abre)));
+    if !s.default_folder.is_empty() {
+        l.push(format!("defaultFolder={}", s.default_folder));
+    }
     l.push(format!("cacheMiniaturas={}", b(s.thumbnail_cache)));
     l.push(format!("calcFolderSizes={}", b(s.calc_folder_sizes)));
     l.push(format!("gitBadges={}", b(s.git_badges)));
@@ -243,6 +246,7 @@ pub fn load_options() {
             "previa" => s.show_thumbs = v != 0.0,
             "ocultos" => s.show_hidden = v != 0.0,
             "enterAbre" => s.enter_abre = v != 0.0,
+            "defaultFolder" => s.default_folder = val.trim().to_string(),
             "cacheMiniaturas" => s.thumbnail_cache = v != 0.0,
             "calcFolderSizes" => s.calc_folder_sizes = v != 0.0,
             "gitBadges" => s.git_badges = v != 0.0,

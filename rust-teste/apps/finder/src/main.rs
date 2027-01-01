@@ -955,9 +955,32 @@ fn to_dip(l: LPARAM) -> Ponto {
 fn key(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
+/// Resolves the configured default folder for new Finder windows (#1672).
+/// Returns `None` when the setting is `"pc"` (This PC special view).
+fn resolve_default_folder(setting: &str, home: &str, desktop: &str, downloads: &str, documents: &str) -> Option<String> {
+    let trimmed = setting.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "home" => Some(home.to_string()),
+        "desktop" => Some(desktop.to_string()),
+        "downloads" => Some(downloads.to_string()),
+        "documents" => Some(documents.to_string()),
+        "pc" => None,
+        _ if std::path::Path::new(trimmed).is_dir() => Some(trimmed.to_string()),
+        _ => Some(home.to_string()),
+    }
+}
+pub fn default_start_folder() -> Option<String> {
+    resolve_default_folder(
+        &s().default_folder,
+        &known_folder(&FOLDERID_Profile),
+        &known_folder(&FOLDERID_Desktop),
+        &known_folder(&FOLDERID_Downloads),
+        &known_folder(&FOLDERID_Documents),
+    )
+}
 fn profile_or_folder() -> String {
     if s().folder.is_empty() {
-        known_folder(&FOLDERID_Profile)
+        default_start_folder().unwrap_or_else(|| known_folder(&FOLDERID_Profile))
     } else {
         s().folder.clone()
     }
@@ -3189,7 +3212,13 @@ fn resolve_start(l: &mut Launch) -> bool {
         st.push('\\');
     }
     if st.is_empty() {
-        *st = known_folder(&FOLDERID_Profile);
+        match default_start_folder() {
+            Some(dir) => *st = dir,
+            None => {
+                l.start_tag = VIEW_COMPUTER;
+                return true;
+            }
+        }
     }
     let p = std::path::PathBuf::from(&*st);
     if p.is_file() && l.abrir && !modo_foto() && acoes::is_zip(st) {
@@ -3367,7 +3396,10 @@ fn foto(out: &str, args: &[String], l: &mut Launch) -> Result<()> {
     s().foto = Some((fw, fh));
     s().scale = 2.0;
     if !resolve_start(l) {
-        l.start = known_folder(&FOLDERID_Profile);
+        match default_start_folder() {
+            Some(dir) => l.start = dir,
+            None => l.start_tag = VIEW_COMPUTER,
+        }
     }
     picker_layout();
     lateral::build_sidebar();
@@ -3751,5 +3783,27 @@ mod band_autoscroll_tests {
         assert!(slow_up < 0.0 && fast_up < slow_up);
         assert!(slow_down > 0.0 && fast_down > slow_down);
         assert_eq!(fast_up.abs(), fast_down.abs());
+    }
+}
+
+#[cfg(test)]
+mod default_folder_tests {
+    use super::resolve_default_folder;
+
+    #[test]
+    fn resolves_builtin_custom_and_fallback_folders() {
+        let home = r"C:\Users\demo";
+        let desktop = r"C:\Users\demo\Desktop";
+        let downloads = r"C:\Users\demo\Downloads";
+        let documents = r"C:\Users\demo\Documents";
+        assert_eq!(resolve_default_folder("", home, desktop, downloads, documents).as_deref(), Some(home));
+        assert_eq!(resolve_default_folder("home", home, desktop, downloads, documents).as_deref(), Some(home));
+        assert_eq!(resolve_default_folder("Desktop", home, desktop, downloads, documents).as_deref(), Some(desktop));
+        assert_eq!(resolve_default_folder("downloads", home, desktop, downloads, documents).as_deref(), Some(downloads));
+        assert_eq!(resolve_default_folder("documents", home, desktop, downloads, documents).as_deref(), Some(documents));
+        assert_eq!(resolve_default_folder("pc", home, desktop, downloads, documents), None);
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(resolve_default_folder(&tmp, home, desktop, downloads, documents).as_deref(), Some(tmp.as_str()));
+        assert_eq!(resolve_default_folder(r"Z:\__wacos_nonexistent__", home, desktop, downloads, documents).as_deref(), Some(home));
     }
 }
