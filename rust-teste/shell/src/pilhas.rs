@@ -4,6 +4,7 @@
 //! pilha_ver). Clicar num arquivo abre; Esc ou clique fora fecha. No Leopard há também a pilha Aplicativos (Grade).
 #![allow(dead_code)]
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -16,9 +17,12 @@ use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::Ole::*;
+use comum::windows::Win32::System::SystemServices::MK_LBUTTON;
 use comum::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use comum::windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -114,6 +118,17 @@ pub(crate) fn release_hidden_thumbnails() {
 
 #[cfg(test)]
 #[test]
+fn drag_threshold_distinguishes_click_from_drag() {
+    assert!(!past_drag_threshold(0, 0, 4, 4));
+    assert!(!past_drag_threshold(3, -3, 4, 4));
+    assert!(past_drag_threshold(4, 0, 4, 4));
+    assert!(past_drag_threshold(0, -4, 4, 4));
+    assert!(!past_drag_threshold(2, 2, 0, 0));
+    assert!(past_drag_threshold(4, 0, 0, 0));
+}
+
+#[cfg(test)]
+#[test]
 fn game_mode_only_releases_closed_stacks_and_rejects_late_thumbnails() {
     let image = ui::Img { w: 1, h: 1, px: vec![255; 4] };
     let generation = GEN.load(Ordering::Relaxed);
@@ -145,6 +160,9 @@ struct S {
     closing: bool,
     close_at: f64,
     hover: i32,
+    press_item: i32,
+    press_pt: POINT,
+    file_drag: bool,
     in_glass: bool,
     arrow_x: f32,
     /// Dock à esquerda (1) ou à direita (2): a Grade abre ao lado, sem setinha
@@ -172,7 +190,7 @@ static GEN: AtomicI32 = AtomicI32::new(0);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { hover: H_NONE, maxn: 18, curve: 0.9, ..Default::default() })
+    SS.get().get_or_insert_with(|| S { hover: H_NONE, press_item: H_NONE, maxn: 18, curve: 0.9, ..Default::default() })
 }
 fn sc() -> f32 {
     if s().foto {
@@ -291,8 +309,13 @@ fn hide_now() {
     let st = s();
     st.open = false;
     st.closing = false;
+    st.press_item = H_NONE;
+    st.file_drag = false;
     ui::frame_clock(st.wnd, WM_PL_FRAME, false);
     unsafe {
+        if GetCapture() == st.wnd {
+            let _ = ReleaseCapture();
+        }
         let _ = KillTimer(st.wnd, TIMER_PASTA);
         let _ = KillTimer(st.wnd, TIMER_FORA);
         let _ = ShowWindow(st.wnd, SW_HIDE);
@@ -695,6 +718,54 @@ fn open_file(p: &str) {
 fn path_at(i: i32) -> String {
     FILES.lock().unwrap().get(i.max(0) as usize).map(|f| f.path.clone()).filter(|_| i >= 0).unwrap_or_default()
 }
+fn past_drag_threshold(dx: i32, dy: i32, cx_drag: i32, cy_drag: i32) -> bool {
+    dx.abs() >= cx_drag.max(4) || dy.abs() >= cy_drag.max(4)
+}
+/// Starts an OLE file drag from the Downloads stack so items can be dropped onto other apps or folders (#1699).
+fn start_file_drag(h: HWND, idx: i32) {
+    let path = path_at(idx);
+    if path.is_empty() {
+        return;
+    }
+    let st = s();
+    st.press_item = H_NONE;
+    unsafe {
+        let Some((dir, name)) = path.rsplit_once('\\') else { return };
+        let dw = wz(if dir.len() == 2 { &path[..3] } else { dir });
+        let Ok(desk) = SHGetDesktopFolder() else { return };
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        if desk.ParseDisplayName(h, None, pc(&dw), None, &mut pidl, std::ptr::null_mut()).is_err() {
+            return;
+        }
+        let Ok(folder) = desk.BindToObject::<_, IShellFolder>(pidl, None) else {
+            CoTaskMemFree(Some(pidl as *const c_void));
+            return;
+        };
+        CoTaskMemFree(Some(pidl as *const c_void));
+        let nw = wz(name);
+        let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+        if folder.ParseDisplayName(h, None, pc(&nw), None, &mut child, std::ptr::null_mut()).is_err() {
+            return;
+        }
+        let kids = [child as *const ITEMIDLIST];
+        let d: Result<IDataObject> = folder.GetUIObjectOf(h, &kids, None);
+        CoTaskMemFree(Some(child as *const c_void));
+        let Ok(d) = d else { return };
+        if GetCapture() == h {
+            let _ = ReleaseCapture();
+        }
+        st.file_drag = true;
+        crate::mesa::arrastando(true);
+        let hr = SHDoDragDrop(h, &d, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        crate::mesa::arrastando(false);
+        st.file_drag = false;
+        let eff = hr.as_ref().map(|e| e.0).unwrap_or(0);
+        log!("pilha: arrastou {path} -> efeito {eff}");
+        if eff != 0 || GetForegroundWindow() != h {
+            hide(false);
+        }
+    }
+}
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     match m {
@@ -716,7 +787,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_TIMER if w_.0 == TIMER_FORA => {
-            if fora_fecha() {
+            if !st.file_drag && fora_fecha() {
                 hide(false);
             }
             LRESULT(0)
@@ -745,7 +816,27 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            let hit = hit_at(l);
+            if hit >= 0 {
+                st.press_item = hit;
+                st.press_pt = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                SetCapture(h);
+            } else {
+                st.press_item = H_NONE;
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
+            if st.press_item >= 0 && !st.file_drag && (w_.0 & MK_LBUTTON.0 as usize) != 0 {
+                let (cx, cy) = (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+                let dx = get_x_lparam(l) - st.press_pt.x;
+                let dy = get_y_lparam(l) - st.press_pt.y;
+                if past_drag_threshold(dx, dy, cx, cy) {
+                    start_file_drag(h, st.press_item);
+                    return LRESULT(0);
+                }
+            }
             let hv = hit_at(l);
             if hv != st.hover {
                 st.hover = hv;
@@ -763,6 +854,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            st.press_item = H_NONE;
+            if GetCapture() == h {
+                let _ = ReleaseCapture();
+            }
+            if st.file_drag {
+                return LRESULT(0);
+            }
             match hit_at(l) {
                 H_BTN => {
                     hide(false);
@@ -792,6 +890,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_ACTIVATE => {
             if loword(w_.0) == WA_INACTIVE {
+                let st = s();
+                if st.file_drag {
+                    return LRESULT(0);
+                }
                 // issue #314: logo depois de abrir, o clique no Dock às vezes ativava o Dock e a pilha fechava na hora.
                 // Perdeu o foco para uma janela nossa sem clique novo: pega de volta em vez de fechar
                 let st = s();
