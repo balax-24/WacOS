@@ -505,6 +505,9 @@ unsafe fn pintar_em(dc: &ID2D1DeviceContext, fade: f32) {
     st.link = p.link;
     dc.PopLayer();
 }
+fn panel_pad(wpx: i32, hpx: i32) -> (i32, i32) {
+    anim::painel_barra_pad(wpx, hpx, s().g.glass && liquid::on() && crate::backdrop::real())
+}
 fn pintar() {
     let st = s();
     if !st.aberto {
@@ -512,15 +515,27 @@ fn pintar() {
     }
     let k = ui::scale(st.g.wnd);
     let (wpx, hpx) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
+    let (pad_x, pad_b) = panel_pad(wpx, hpx);
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
     let mo = anim::painel_barra(anim::now() - st.aberto_em);
-    let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx, hpx, k) else { return };
-    unsafe { pintar_em(&dc, mo.fade) };
+    let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx + 2 * pad_x, hpx + pad_b, k) else { return };
+    unsafe {
+        if pad_x > 0 {
+            let mut old = mat::ident();
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&mat::mul(&mat::trans(pad_x as f32 / k, 0.0), &old));
+            pintar_em(&dc, mo.fade);
+            dc.SetTransform(&old);
+        } else {
+            pintar_em(&dc, mo.fade);
+        }
+    }
     ui::gpu_end(&mut st.g.s);
-    ui::gpu_scale(&st.g.s, mo.scale, wpx as f32 / 2.0, 0.0);
-    som::glass_shape(&st.g, wpx, hpx, som::menu_r() * k, som::colors().tint, mo.fade, mo.scale, wpx as f32 / 2.0, 0.0);
+    let cx = (pad_x + wpx / 2) as f32;
+    ui::gpu_scale(&st.g.s, mo.scale, cx, 0.0);
+    som::glass_shape_pad(&st.g, wpx, hpx, pad_x, pad_b, som::menu_r() * k, som::colors().tint, mo.fade, mo.scale, cx, 0.0);
 }
 /// a cada 2 s: o resumo novo e, se a altura mudou, a janela acompanha
 fn atualizar() {
@@ -538,7 +553,9 @@ fn atualizar() {
             let _ = GetWindowRect(st.g.wnd, &mut wr);
         }
         let k = ui::scale(st.g.wnd);
-        som::glass_place(&st.g, wr.left, wr.top, (LARGURA * k).round() as i32, (alt * k).round() as i32, false);
+        let (wpx, hpx) = ((LARGURA * k).round() as i32, (alt * k).round() as i32);
+        let (pad_x, pad_b) = panel_pad(wpx, hpx);
+        som::glass_place(&st.g, wr.left, wr.top, wpx + 2 * pad_x, hpx + pad_b, false);
     }
     pintar();
 }
@@ -566,7 +583,9 @@ fn fechar() {
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     let k = ui::scale(h);
-    let (px, py) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
+    let (wpx, hpx) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
+    let (pad_x, _) = panel_pad(wpx, hpx);
+    let (px, py) = ((get_x_lparam(l) - pad_x) as f32 / k, get_y_lparam(l) as f32 / k);
     match m {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -665,6 +684,7 @@ pub fn toggle(icone: RECT) {
     }
     let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
+    let (pad_x, pad_b) = panel_pad(w_, h);
     let x = icone.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icone.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;
     if menubar::embaixo() {
@@ -673,11 +693,11 @@ pub fn toggle(icone: RECT) {
     // o primeiro quadro é desenhado antes de a janela aparecer: ela guardava a imagem da última vez que esteve aberta,
     // que piscava por um instante antes do quadro novo
     unsafe {
-        let _ = SetWindowPos(st.g.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
-        let _ = SetWindowPos(st.g.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.g.back, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.g.wnd, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
     }
     pintar();
-    som::glass_place(&st.g, x, y, w_, h, true);
+    som::glass_place(&st.g, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, true);
     unsafe {
         let _ = SetForegroundWindow(st.g.wnd);
         let _ = SetFocus(st.g.wnd);

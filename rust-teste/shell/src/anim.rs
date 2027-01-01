@@ -266,6 +266,17 @@ fn liq_de_onde(saida: Panel, de: Panel) -> Panel {
     let k = |s: f32, d: f32| LIQ_ORIGEM + (d - LIQ_ORIGEM) * ((s - LIQ_ORIGEM) / (1.0 - LIQ_ORIGEM));
     Panel { fade: saida.fade * de.fade, scale: k(saida.scale, de.scale), done: saida.done }
 }
+/// Extra transparent pixels `(pad_x_each_side, pad_bottom)` for menu bar panels when `liq_in` springs past 1.0
+/// (~1.035 scale) and real-glass pieces can hold the margin without clipping the bounce (#1712).
+pub fn painel_barra_pad(wpx: i32, hpx: i32, glass_pieces: bool) -> (i32, i32) {
+    if !glass_pieces || !liq_painel() {
+        return (0, 0);
+    }
+    let extra = 0.045_f32; // clears ~1.035 peak overshoot of spring(0.40, 0.72)
+    let px = ((wpx.max(0) as f32 * extra * 0.5).ceil() as i32) + 2;
+    let pb = ((hpx.max(0) as f32 * extra).ceil() as i32) + 2;
+    (px, pb)
+}
 /// um painel da barra de menus abrindo (Bateria, Clima, Foco, o painel da IA): o popup do rust-glass com as
 /// "Animações líquidas", senão o panel_in de sempre
 pub fn painel_barra(ms: f64) -> Panel {
@@ -534,5 +545,25 @@ mod anim_tests {
         assert!(!workspace_anims_enabled(" 0 ", false));
         assert!(!workspace_anims_enabled("1", true));
         assert!(!workspace_anims_enabled("0", true));
+    }
+
+    #[test]
+    fn painel_barra_pad_clears_liq_in_overshoot() {
+        let mut peak = 1.0_f32;
+        for ms in 0..=1000 {
+            let t = ms as f32 / 1000.0;
+            let scale = LIQ_ORIGEM + (1.0 - LIQ_ORIGEM) * spring_cru(t, 0.40, 0.72);
+            if scale > peak {
+                peak = scale;
+            }
+        }
+        assert!(peak > 1.03 && peak < 1.045, "unexpected liq_in peak: {peak}");
+        let (w, h) = (320, 420);
+        let extra = 0.045_f32;
+        let px = ((w as f32 * extra * 0.5).ceil() as i32) + 2;
+        let pb = ((h as f32 * extra).ceil() as i32) + 2;
+        assert!(px as f32 > (w as f32 * (peak - 1.0)) * 0.5);
+        assert!(pb as f32 > h as f32 * (peak - 1.0));
+        assert_eq!(painel_barra_pad(w, h, false), (0, 0));
     }
 }
