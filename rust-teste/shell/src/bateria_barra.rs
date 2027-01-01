@@ -289,6 +289,9 @@ unsafe fn paint_seq(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, mw: f32,
     }
     texto_base(dc, br, &tr("Ajustes de Bateria…"), x0, x1, l.ajustes, &f13, c);
 }
+fn panel_pad(wpx: i32, hpx: i32) -> (i32, i32) {
+    anim::painel_barra_pad(wpx, hpx, s().glass && liquid::on() && backdrop::real())
+}
 fn paint() {
     let st = s();
     if !st.open {
@@ -296,19 +299,32 @@ fn paint() {
     }
     let k = sc();
     let (wpx, hpx) = ((larg() * k).round() as i32, (altura() * k).round() as i32);
+    let (pad_x, pad_b) = panel_pad(wpx, hpx);
     let mo = anim::painel_barra(anim::now() - st.open_at);
-    let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
-    unsafe { paint_on(&dc, mo.fade) };
+    let Some(dc) = ui::gpu_begin(&mut st.s, wpx + 2 * pad_x, hpx + pad_b, k) else { return };
+    unsafe {
+        if pad_x > 0 {
+            let mut old = mat::ident();
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&mat::mul(&mat::trans(pad_x as f32 / k, 0.0), &old));
+            paint_on(&dc, mo.fade);
+            dc.SetTransform(&old);
+        } else {
+            paint_on(&dc, mo.fade);
+        }
+    }
     ui::gpu_end(&mut st.s);
-    ui::gpu_scale(&st.s, mo.scale, wpx as f32 / 2.0, 0.0);
+    let cx = (pad_x + wpx / 2) as f32;
+    ui::gpu_scale(&st.s, mo.scale, cx, 0.0);
     if st.glass {
         let tint = colors().tint;
+        let (bw, bh) = ((wpx + 2 * pad_x) as f32, (hpx + pad_b) as f32);
         if liquid::on() && backdrop::real() {
-            backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: raio() * k, ..Default::default() }], tint, 16.0);
+            backdrop::set_pieces(st.back, bw, bh, &[backdrop::Piece { r: rf(pad_x as f32, 0.0, (pad_x + wpx) as f32, hpx as f32), radius: raio() * k, ..Default::default() }], tint, 16.0);
         } else {
-            backdrop::set(st.back, wpx as f32, hpx as f32, raio() * k, tint);
+            backdrop::set(st.back, bw, bh, raio() * k, tint);
         }
-        backdrop::fade(st.back, mo.fade, mo.scale, wpx as f32 / 2.0, 0.0);
+        backdrop::fade(st.back, mo.fade, mo.scale, cx, 0.0);
     }
 }
 fn fechar() {
@@ -341,7 +357,9 @@ const TIMER_LEITURA: usize = 0x4241;
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     let k = ui::scale(h);
-    let (px, py) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
+    let (wpx, hpx) = ((larg() * k).round() as i32, (altura() * k).round() as i32);
+    let (pad_x, _) = panel_pad(wpx, hpx);
+    let (px, py) = ((get_x_lparam(l) - pad_x) as f32 / k, get_y_lparam(l) as f32 / k);
     match m {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -526,6 +544,7 @@ pub fn toggle(item: RECT) {
     }
     let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: item.left, y: item.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((larg() * k).round() as i32, (altura() * k).round() as i32);
+    let (pad_x, pad_b) = panel_pad(w_, h);
     // Sequoia (print do Mac): sem lugar à direita, o menu fica com a borda direita na do fundo do item; e começa logo
     // embaixo da barra
     let mut x0 = item.left;
@@ -541,8 +560,8 @@ pub fn toggle(item: RECT) {
     // escondida mostrava por um instante a imagem da última abertura (o painel inteiro) e só depois a animação começava
     // do pequeno; parecia que o painel abria, fechava e abria de novo
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
-        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
     }
     paint();
     unsafe {

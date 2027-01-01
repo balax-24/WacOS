@@ -832,16 +832,20 @@ pub(crate) unsafe fn make_glass(g: &mut Glass, hi: HINSTANCE, cls: PCWSTR, proc_
     apps::ours().push(g.back);
     true
 }
-pub(crate) fn glass_shape(g: &Glass, wpx: i32, hpx: i32, rpx: f32, tint: Cor, opacity: f32, scale: f32, cx: f32, cy: f32) {
+pub(crate) fn glass_shape_pad(g: &Glass, wpx: i32, hpx: i32, pad_x: i32, pad_b: i32, rpx: f32, tint: Cor, opacity: f32, scale: f32, cx: f32, cy: f32) {
     if !g.glass {
         return;
     }
+    let (bw, bh) = ((wpx + 2 * pad_x) as f32, (hpx + pad_b) as f32);
     if liquid::on() && backdrop::real() {
-        backdrop::set_pieces(g.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: rpx, ..Default::default() }], tint, 16.0);
+        backdrop::set_pieces(g.back, bw, bh, &[backdrop::Piece { r: rf(pad_x as f32, 0.0, (pad_x + wpx) as f32, hpx as f32), radius: rpx, ..Default::default() }], tint, 16.0);
     } else {
-        backdrop::set(g.back, wpx as f32, hpx as f32, rpx, tint);
+        backdrop::set(g.back, bw, bh, rpx, tint);
     }
     backdrop::fade(g.back, opacity, scale, cx, cy);
+}
+pub(crate) fn glass_shape(g: &Glass, wpx: i32, hpx: i32, rpx: f32, tint: Cor, opacity: f32, scale: f32, cx: f32, cy: f32) {
+    glass_shape_pad(g, wpx, hpx, 0, 0, rpx, tint, opacity, scale, cx, cy);
 }
 pub(crate) fn glass_place(g: &Glass, x: i32, y: i32, w_: i32, h: i32, activate: bool) {
     unsafe {
@@ -1244,6 +1248,13 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
     st.hits.push((HitId::Settings, set));
     dc.PopLayer();
 }
+fn menu_pad(wpx: i32, hpx: i32) -> (i32, i32) {
+    let st = s();
+    if st.foto {
+        return (0, 0);
+    }
+    anim::painel_barra_pad(wpx, hpx, st.m.glass && liquid::on() && backdrop::real())
+}
 fn paint_menu() {
     let st = s();
     if !st.open {
@@ -1251,18 +1262,30 @@ fn paint_menu() {
     }
     let k = sc_menu();
     let (wpx, hpx) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
+    let (pad_x, pad_b) = menu_pad(wpx, hpx);
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
     let mo = anim::painel_barra(anim::now() - st.open_at);
-    let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx, hpx, k) else { return };
-    unsafe { paint_menu_on(&dc, mo.fade) };
+    let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx + 2 * pad_x, hpx + pad_b, k) else { return };
+    unsafe {
+        if pad_x > 0 {
+            let mut old = mat::ident();
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&mat::mul(&mat::trans(pad_x as f32 / k, 0.0), &old));
+            paint_menu_on(&dc, mo.fade);
+            dc.SetTransform(&old);
+        } else {
+            paint_menu_on(&dc, mo.fade);
+        }
+    }
     ui::gpu_end(&mut st.m.s);
     if st.foto {
         return;
     }
-    ui::gpu_scale(&st.m.s, mo.scale, wpx as f32 / 2.0, 0.0);
-    glass_shape(&st.m, wpx, hpx, menu_r() * k, colors().tint, mo.fade, mo.scale, wpx as f32 / 2.0, 0.0);
+    let cx = (pad_x + wpx / 2) as f32;
+    ui::gpu_scale(&st.m.s, mo.scale, cx, 0.0);
+    glass_shape_pad(&st.m, wpx, hpx, pad_x, pad_b, menu_r() * k, colors().tint, mo.fade, mo.scale, cx, 0.0);
 }
 /// lente do Tahoe: aproxima a pressão do alvo e solta o esticão; true enquanto ainda mexe
 fn step_knob() -> bool {
@@ -1367,7 +1390,9 @@ fn replace_menu(h: HWND) {
         let _ = GetWindowRect(h, &mut wr);
     }
     let k = sc_menu();
-    glass_place(&s().m, wr.left, wr.top, (mw() * k).round() as i32, (menu_h() * k).round() as i32, false);
+    let (wpx, hpx) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
+    let (pad_x, pad_b) = menu_pad(wpx, hpx);
+    glass_place(&s().m, wr.left, wr.top, wpx + 2 * pad_x, hpx + pad_b, false);
 }
 fn apps_key() -> String {
     s().apps.iter().map(|a| format!("{}|{}|", a.exe, a.vol)).collect()
@@ -1375,7 +1400,9 @@ fn apps_key() -> String {
 unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     let k = ui::scale(h);
-    let (px, py) = (get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
+    let (wpx, hpx) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
+    let (pad_x, _) = menu_pad(wpx, hpx);
+    let (px, py) = ((get_x_lparam(l) - pad_x) as f32 / k, get_y_lparam(l) as f32 / k);
     match m {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -2048,6 +2075,7 @@ pub fn toggle(icon: RECT) {
     }
     let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
+    let (pad_x, pad_b) = menu_pad(w_, h);
     let x = icon.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icon.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;
     if menubar::embaixo() {
@@ -2056,11 +2084,11 @@ pub fn toggle(icon: RECT) {
     // o primeiro quadro (o começo da animação) é desenhado antes de a janela aparecer: ela guardava a imagem do menu
     // aberto da última vez, que piscava inteira por um instante antes de a animação começar do pequeno
     unsafe {
-        let _ = SetWindowPos(st.m.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
-        let _ = SetWindowPos(st.m.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.m.back, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.m.wnd, HWND_TOPMOST, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, SWP_NOACTIVATE);
     }
     paint_menu();
-    glass_place(&st.m, x, y, w_, h, true);
+    glass_place(&st.m, x - pad_x, y, w_ + 2 * pad_x, h + pad_b, true);
     unsafe {
         let _ = SetForegroundWindow(st.m.wnd);
         let _ = SetFocus(st.m.wnd);
