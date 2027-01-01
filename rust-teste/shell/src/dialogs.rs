@@ -980,9 +980,35 @@ fn serve(r: Request) {
         proxima = serve_um(r);
     }
 }
+fn finder_installed_at(dir: &str) -> bool {
+    std::path::Path::new(dir).join(comum::nomes::EXE_FINDER).is_file()
+}
+fn finder_installed() -> bool {
+    finder_installed_at(&shell::dir())
+}
 fn serve_um(mut r: Request) -> Option<Request> {
     let mut dlg = hw(r.dlg);
     let finder = format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER);
+    if !finder_installed_at(&shell::dir()) {
+        // Finder was excluded during install or removed: restore the native dialog instead of cancelling it (#1609).
+        let orig = shared(|s| s.orig_pos.get(&r.dlg).copied()).unwrap_or(RECT { left: 100, top: 100, right: 100, bottom: 100 });
+        unsafe {
+            mark(dlg, false);
+            let _ = SetWindowPos(dlg, None, orig.left, orig.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            let _ = SetLayeredWindowAttributes(dlg, COLORREF(0), 255, LWA_ALPHA);
+        }
+        return shared(|s| {
+            s.busy.remove(&r.dlg);
+            s.orig_pos.remove(&r.dlg);
+            s.finder_tid.remove(&r.dlg);
+            s.finder_wnd.remove(&r.dlg);
+            s.nasceu.remove(&r.dlg);
+            if s.por_thread.get(&r.tid) == Some(&r.dlg) {
+                s.por_thread.remove(&r.tid);
+            }
+            None
+        });
+    }
     let res = format!("{}\\dlg{:x}.tmp", std::env::temp_dir().to_string_lossy().trim_end_matches('\\'), unsafe { GetTickCount64() } ^ (r.dlg as u64));
     let _ = std::fs::write(&res, b"");
     let mut start = r.folder.clone();
@@ -1062,7 +1088,8 @@ fn serve_um(mut r: Request) -> Option<Request> {
                 log!("  sem reserva pronta: Finder novo, na tela {} ms depois de a original nascer", idade(r.dlg).map(|m| m as i64).unwrap_or(-1));
             }
         }
-        if !proc_.is_invalid() {
+        let finder_launched = !proc_.is_invalid();
+        if finder_launched {
             shared(|s| {
                 s.finder_tid.insert(r.dlg, if via_spare { 0 } else { tid });
                 s.finder_wnd.insert(r.dlg, if via_spare { hk(spare) } else { 0 });
@@ -1116,17 +1143,23 @@ fn serve_um(mut r: Request) -> Option<Request> {
                 (paths, ty) = ler_resultado(&res);
             }
         } else {
-            // sem Finder: devolve a janela original para a tela
-            let _ = SetWindowPos(dlg, None, 100, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            // Finder failed to start: restore the native dialog to its original position and leave it open (#1609).
+            let orig = shared(|s| s.orig_pos.get(&r.dlg).copied()).unwrap_or(RECT { left: 100, top: 100, right: 100, bottom: 100 });
+            mark(dlg, false);
+            let _ = SetWindowPos(dlg, None, orig.left, orig.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
             let _ = SetLayeredWindowAttributes(dlg, COLORREF(0), 255, LWA_ALPHA);
         }
+        let _ = std::fs::remove_file(&res);
+        if STOPPING.load(Ordering::SeqCst) {
+            return None; // a original já foi devolvida à tela por stop: fica com o usuário
+        }
+        if finder_launched {
+            finish(&r, &paths, ty);
+            log!("  {}", paths.first().map(|s| s.as_str()).unwrap_or("cancelado"));
+        } else {
+            log!("  sem Finder: diálogo original devolvido");
+        }
     }
-    let _ = std::fs::remove_file(&res);
-    if STOPPING.load(Ordering::SeqCst) {
-        return None; // a original já foi devolvida à tela por stop: fica com o usuário
-    }
-    finish(&r, &paths, ty);
-    log!("  {}", paths.first().map(|s| s.as_str()).unwrap_or("cancelado"));
     shared(|s| {
         s.busy.remove(&r.dlg);
         s.orig_pos.remove(&r.dlg);
@@ -1190,6 +1223,9 @@ fn shift() -> bool {
     unsafe { GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000 != 0 }
 }
 unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: i32, child: i32, _: u32, quando: u32) {
+    if !finder_installed() {
+        return; // Finder was excluded during installation: leave native Windows file dialogs untouched (#1609).
+    }
     if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || hwnd.0.is_null() || class_of(hwnd) != "#32770" {
         return;
     }
@@ -1506,5 +1542,16 @@ mod dialogs_tests {
 
         let mixed = vec![r"C:\a\one.txt".to_string(), r"C:\b\two.txt".to_string()];
         assert_eq!(all_same_dir(&mixed), None);
+    }
+
+    #[test]
+    fn finder_installed_at_checks_exe_presence() {
+        let dir = std::env::temp_dir().join(format!("wacos-dlg-finder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!finder_installed_at(&dir.to_string_lossy()));
+        std::fs::write(dir.join(comum::nomes::EXE_FINDER), b"").unwrap();
+        assert!(finder_installed_at(&dir.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
