@@ -46,6 +46,7 @@ pub fn open_reveal(h: HWND) {
         }
         let off: i32 = 0;
         let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, &off as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
         // com a nossa barra: ela (escondida junto) aparece, e a sombra e os cantos voltam
         if let Some(i) = info_subclass(h) {
             if !i.overlay.0.is_null() {
@@ -115,6 +116,7 @@ pub unsafe extern "system" fn uncloak_shown(h: HWND, _: u32, _: usize, _: u32) {
         }
         let off: i32 = 0;
         let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, &off as *const _ as *const _, 4);
+        let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
         if let Some(i) = info_subclass(h) {
             place_overlay(i);
             update_shadow(i);
@@ -240,6 +242,8 @@ fn abre_escondida(h: HWND) {
     unsafe {
         let on: i32 = 1;
         if DwmSetWindowAttribute(h, DWMWA_CLOAK, &on as *const _ as *const _, 4).is_ok() {
+            // Suppress Windows 11's native open transition while WacOS runs its own (#1738).
+            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as *const _, 4);
             let _ = SetPropW(h, w!("MacJanelaAbrindo"), HANDLE(1 as *mut _));
             SetTimer(h, 0x4D52, 45, Some(open_ready)); // ~3 quadros para o app pintar
             SetTimer(h, 0x4D53, 900, Some(open_safety)); // o Shell não respondeu: aparece assim mesmo

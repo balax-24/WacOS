@@ -47,18 +47,22 @@ static THREAD: AtomicBool = AtomicBool::new(false);
 
 /// ms, vezes a velocidade das animações (Ajustes > Mesa e Dock)
 fn dur() -> f64 {
-    (if TAHOE.load(Ordering::Relaxed) { 220.0 } else { 200.0 }) * anim::velocidade() as f64
+    (if TAHOE.load(Ordering::Relaxed) { 240.0 } else { 230.0 }) * anim::velocidade() as f64
+}
+/// Scale (0.85 -> 1.0) and opacity (0.0 -> 1.0) along ease-out cubic-bezier(0.16, 1.0, 0.3, 1.0) (#1738).
+fn open_progress(u: f32) -> (f32, f32) {
+    let t = u.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return (1.0, 1.0);
+    }
+    let e = anim::bezier(t, 0.16, 1.0, 0.3, 1.0);
+    (0.85 + 0.15 * e, e.clamp(0.0, 1.0))
 }
 fn ov() -> HWND {
     HWND(OV.load(Ordering::Relaxed) as *mut _)
 }
 fn frame(it: &Item, u: f32) {
-    let t = u.clamp(0.0, 1.0);
-    // curva ease-in-out suave na escala (93% -> 100%) e fade suave de entrada (macOS / Tahoe)
-    let sc_e = anim::bezier(t, 0.22, 1.0, 0.36, 1.0);
-    let s = if t >= 1.0 { 1.0 } else { 0.93 + 0.07 * sc_e };
-    let ft = (t / 0.72).clamp(0.0, 1.0);
-    let fade = ft * ft * (3.0 - 2.0 * ft);
+    let (s, fade) = open_progress(u);
     let org = *ORG.lock().unwrap();
     let (w, hh) = ((it.vis.right - it.vis.left) as f32, (it.vis.bottom - it.vis.top) as f32);
     let (cx, cy) = ((it.vis.left + it.vis.right) as f32 / 2.0 - org.0 as f32, (it.vis.top + it.vis.bottom) as f32 / 2.0 - org.1 as f32);
@@ -330,5 +334,21 @@ pub fn open(h: HWND, bar: HWND) {
             std::thread::spawn(worker);
         }
         SetTimer(ov(), T_SAFE, 300, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_progress;
+
+    #[test]
+    fn open_progress_scales_from_85_to_100_and_fades_ease_out() {
+        assert_eq!(open_progress(-0.5), (0.85, 0.0));
+        assert_eq!(open_progress(0.0), (0.85, 0.0));
+        let (s_mid, o_mid) = open_progress(0.5);
+        assert!(s_mid > 0.96 && s_mid < 1.0, "expected ease-out scale > 0.96 at t=0.5, got {s_mid}");
+        assert!(o_mid > 0.75 && o_mid < 1.0, "expected ease-out opacity > 0.75 at t=0.5, got {o_mid}");
+        assert_eq!(open_progress(1.0), (1.0, 1.0));
+        assert_eq!(open_progress(1.5), (1.0, 1.0));
     }
 }
